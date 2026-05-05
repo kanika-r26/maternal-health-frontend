@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-// ── Colour tokens ──────────────────────────────────────────────────
+// ── Colocalhost:8000our tokens ──────────────────────────────────────────────────
 const C = {
   rose:    "#E8526A",
   peach:   "#F4A47A",
