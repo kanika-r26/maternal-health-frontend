@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-// ── Colocalhost:8000our tokens ──────────────────────────────────────────────────
+// ── Colour tokens ──────────────────────────────────────────────────
 const C = {
   rose:    "#E8526A",
   peach:   "#F4A47A",
@@ -222,18 +222,42 @@ function VitalsScreen({ profile, history, onSubmit }) {
 
   const allFilled = Object.values(form).every(v => v !== "");
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!allFilled) return;
     setLoading(true);
-    setTimeout(() => {
-      const vitals = { ...form, symptoms };
-      Object.keys(vitals).forEach(k => {
-        if (k !== "symptoms") vitals[k] = parseFloat(vitals[k]);
+    const vitals = { ...form, symptoms };
+    Object.keys(vitals).forEach(k => {
+      if (k !== "symptoms") vitals[k] = parseFloat(vitals[k]);
+    });
+    try {
+      // Try backend first — saves to Supabase
+      const res = await fetch("http://127.0.0.1:8000/vitals/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_id: profile.user_id,
+          systolic_bp: vitals.systolicBp,
+          diastolic_bp: vitals.diastolicBp,
+          blood_sugar: vitals.bloodSugar,
+          body_temp: vitals.bodyTemp,
+          heart_rate: parseInt(vitals.heartRate),
+          hemoglobin: vitals.hemoglobin,
+          symptoms: symptoms
+        })
       });
+      const data = await res.json();
+      const result = {
+        level: data.risk_level,
+        probabilities: data.probabilities || { Low: 0.1, Moderate: 0.1, High: 0.1 },
+        recommendations: data.recommendations || []
+      };
+      onSubmit({ vitals, result, timestamp: new Date().toISOString() });
+    } catch (err) {
+      // Fallback to local logic if backend unreachable
       const result = analyzeRisk(profile, vitals);
       onSubmit({ vitals, result, timestamp: new Date().toISOString() });
-      setLoading(false);
-    }, 1200);
+    }
+    setLoading(false);
   };
 
   return (
@@ -292,7 +316,20 @@ function VitalsScreen({ profile, history, onSubmit }) {
 }
 
 function ResultScreen({ result, vitals, profile, onBack, onNewEntry }) {
-  const cfg = RISK_CONFIG[result.level];
+  // Normalize risk level so backend variations ("high risk", "High", etc.) always match
+  const normalizeLevel = (lvl) => {
+    const s = String(lvl || "").toLowerCase();
+    if (s.includes("high")) return "High";
+    if (s.includes("mid") || s.includes("moderate")) return "Moderate";
+    if (s.includes("low")) return "Low";
+    return "Low";
+  };
+  const level = normalizeLevel(result.level);
+  const cfg = RISK_CONFIG[level];
+  const probs = result.probabilities || { Low: 0.33, Moderate: 0.33, High: 0.34 };
+  const recs = result.recommendations && result.recommendations.length > 0
+    ? result.recommendations
+    : ["No specific recommendations available."];
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", padding: "24px" }}>
       {/* Risk banner */}
@@ -310,9 +347,9 @@ function ResultScreen({ result, vitals, profile, onBack, onNewEntry }) {
       {/* Probabilities */}
       <div style={{ background: C.card, borderRadius: 16, padding: "20px", border: `1px solid ${C.border}`, marginBottom: 16 }}>
         <h3 style={{ margin: "0 0 16px", fontSize: 13, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.08em", color: C.muted }}>Risk Breakdown</h3>
-        <ProgressBar label="Low Risk" value={result.probabilities.Low} color={C.low} />
-        <ProgressBar label="Moderate Risk" value={result.probabilities.Moderate} color={C.mod} />
-        <ProgressBar label="High Risk" value={result.probabilities.High} color={C.high} />
+        <ProgressBar label="Low Risk" value={probs.Low || 0} color={C.low} />
+        <ProgressBar label="Moderate Risk" value={probs.Moderate || 0} color={C.mod} />
+        <ProgressBar label="High Risk" value={probs.High || 0} color={C.high} />
       </div>
 
       {/* Vitals summary */}
@@ -338,7 +375,7 @@ function ResultScreen({ result, vitals, profile, onBack, onNewEntry }) {
       {/* Recommendations */}
       <div style={{ background: C.card, borderRadius: 16, padding: "20px", border: `1px solid ${C.border}`, marginBottom: 24 }}>
         <h3 style={{ margin: "0 0 14px", fontSize: 13, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.08em", color: C.muted }}>Care Recommendations</h3>
-        {result.recommendations.map((r, i) => (
+        {recs.map((r, i) => (
           <div key={i} style={{ display: "flex", gap: 10, marginBottom: 10, alignItems: "flex-start" }}>
             <span style={{ minWidth: 22, height: 22, borderRadius: "50%", background: `${cfg.color}22`, color: cfg.color, fontSize: 11, fontWeight: 800, display: "grid", placeItems: "center" }}>{i + 1}</span>
             <span style={{ fontSize: 14, color: C.ink, lineHeight: 1.5 }}>{r}</span>
@@ -455,8 +492,35 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [lastResult, setLastResult] = useState(null);
 
-  const handleSaveProfile = (p) => {
-    setProfile({ ...p, age: parseInt(p.age), gestationalAge: parseInt(p.gestationalAge), pregnancies: parseInt(p.pregnancies) });
+  const handleSaveProfile = async (p) => {
+    const baseProfile = {
+      ...p,
+      age: parseInt(p.age),
+      gestationalAge: parseInt(p.gestationalAge),
+      pregnancies: parseInt(p.pregnancies)
+    };
+    try {
+      const res = await fetch("http://127.0.0.1:8000/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: baseProfile.name,
+          age: baseProfile.age,
+          email: baseProfile.email && baseProfile.email.trim() !== ""
+            ? baseProfile.email
+            : `user${Date.now()}@temp.com`,
+          gestational_age: baseProfile.gestationalAge,
+          pregnancies: baseProfile.pregnancies,
+          diabetes: baseProfile.diabetes,
+          hypertension_history: baseProfile.hypertension
+        })
+      });
+      const data = await res.json();
+      setProfile({ ...baseProfile, user_id: data.user_id || null });
+    } catch (err) {
+      // Fallback — app still works locally even if backend is down
+      setProfile({ ...baseProfile, user_id: null });
+    }
     setScreen("vitals");
   };
 
